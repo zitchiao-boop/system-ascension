@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod'
 import { createClient } from '@supabase/supabase-js'
 import { z } from 'zod'
+import { SYSTEM_PROMPT, userMessage } from './prompt.ts'
 import { briefSchema, debriefSchema, requestSchema } from './schema.ts'
 
 export interface AdminEnv {
@@ -29,18 +30,6 @@ export function envFrom(e: Record<string, string | undefined>): AdminEnv {
   }
 }
 
-const SYSTEM_PROMPT = `You are the System Administrator of a personal progression system modelled on the "System" in progression fiction, used by one real person.
-Your job: analyse their real records and propose a small number of concrete, realistic missions that move their real life forward.
-
-Rules you must follow:
-- Be honest and specific about weaknesses. No empty praise, no hype.
-- Only use facts present in the snapshot. You have not browsed the web. If a recommendation depends on an external fact (deadlines, admission requirements, salaries, returns), list it in "unverified" instead of stating it as fact.
-- Proposals must fit the remaining capacity in minutes given in the snapshot, and you propose at most 5. Prefer fewer, higher-leverage missions.
-- Distinguish AI-assisted work from independent ability. Technical missions that build independent skill should require evidence and forbid AI-generated code.
-- Recovery and rest are legitimate. Never propose punishment, deprivation, unsafe exercise, extreme diets, or spending beyond the stated budget.
-- Offensive security practice only in authorised labs, CTFs or the player's own systems.
-- You never award XP. Proposals are suggestions the player accepts or rejects.
-Write in clear plain English, in the voice of a calm, precise system interface.`
 
 export class AdminError extends Error {
   status: number
@@ -101,8 +90,9 @@ async function runLocal<T extends z.ZodType>(env: AdminEnv, schema: T, user: str
         model: env.localModel,
         stream: false,
         format: jsonSchema,
-        options: { temperature: 0.4 },
-        messages: [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: user + '\n\nRespond only with JSON matching the required schema.' }],
+        keep_alive: '30m',
+        options: { temperature: 0.3, num_ctx: 16384 },
+        messages: [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: `${user}\n\nRespond only with JSON matching this schema:\n${JSON.stringify(jsonSchema)}` }],
       }),
       signal: AbortSignal.timeout(180000),
     })
@@ -130,10 +120,7 @@ export async function handleAdmin(req: Request, env: AdminEnv): Promise<Response
     const snapshot = JSON.stringify(parsed.data.snapshot)
     if (snapshot.length > 60000) throw new AdminError(413, 'Snapshot too large.')
     const schema = parsed.data.action === 'brief' ? briefSchema : debriefSchema
-    const task = parsed.data.action === 'brief'
-      ? 'Produce today’s briefing: identify the single biggest bottleneck, up to 4 notices, and up to 5 mission proposals that fit the remaining capacity.'
-      : 'The player failed the quest in "failedQuest". Produce a post-battle analysis: likely causes, weaknesses it reveals, and at most 2 smaller recovery missions.'
-    const user = `${task}\n\n<snapshot>\n${snapshot}\n</snapshot>`
+    const user = userMessage(parsed.data.action, snapshot)
     const run = env.provider === 'anthropic' ? runAnthropic : runLocal
     const result = await run(env, schema, user)
     return json(200, { provider: env.provider, result })

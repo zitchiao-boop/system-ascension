@@ -1,5 +1,6 @@
 import { chromium } from 'playwright-core'
 import { mkdirSync } from 'node:fs'
+import { startMockOllama } from './mock-ollama.mjs'
 
 const BASE = process.env.BASE_URL ?? 'http://localhost:5174'
 const OUT = process.env.SHOT_DIR ?? 'e2e/shots'
@@ -88,6 +89,28 @@ await page.getByRole('button', { name: /Python Fundamentals/ }).click()
 await page.getByRole('button', { name: 'Begin training' }).click()
 await page.waitForTimeout(500)
 check('skill node starts', await page.getByRole('button', { name: /Python Fundamentals.*In progress/ }).isVisible())
+
+const mock = await startMockOllama()
+await page.goto(BASE + '/settings')
+await page.getByLabel('Provider').selectOption('local')
+await page.getByLabel('Machine address').fill('http://127.0.0.1:11499')
+await page.getByRole('button', { name: 'Test connection' }).click()
+check('local model connection test', await page.getByText(/Connected\. gemma4:26b-a4b-it-qat is ready/).waitFor({ timeout: 8000 }).then(() => true, () => false))
+await page.getByRole('button', { name: 'Save', exact: true }).click()
+await page.waitForTimeout(500)
+await page.goto(BASE + '/admin')
+await page.getByRole('button', { name: 'Consent' }).click()
+await page.waitForTimeout(500)
+await page.getByRole('button', { name: 'Request briefing' }).click()
+await page.getByText('Mock past paper under time').waitFor({ timeout: 15000 }).catch(() => undefined)
+check('local model briefing shows proposals', await page.getByText('Mock past paper under time').isVisible())
+await page.getByRole('button', { name: /as offered quests/ }).click()
+await page.waitForTimeout(700)
+await dismiss()
+await shot('11-admin-local-ai')
+await page.goto(BASE + '/missions')
+check('AI proposal became an offered quest', await page.getByText('Mock past paper under time').waitFor({ timeout: 15000 }).then(() => true, () => false))
+mock.close()
 
 const overflow = async () => page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
 await page.setViewportSize({ width: 390, height: 844 })

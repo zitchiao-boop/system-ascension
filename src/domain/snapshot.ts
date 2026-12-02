@@ -24,7 +24,7 @@ export function buildSnapshot(state: SystemState, failed?: Quest) {
       globalLevel: levelFor(state.totalXp, rules.globalCurve.base, rules.globalCurve.exp),
       attributeLevels: attributeLevels(state),
       streak: state.streak,
-      context: state.profile.context,
+      context: { ...state.profile.context, ai: undefined },
     },
     checkin: checkin ? { freeMinutes: checkin.minutes, energy: checkin.energy, sleepHours: checkin.sleep_hours } : null,
     remainingCapacityMinutes: Math.max(0, plan.capacity - plan.committed),

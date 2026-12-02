@@ -44,25 +44,28 @@ The rule-based engine always works. The AI layer adds briefings, bottleneck anal
 
 Nothing is sent until you press **Consent** on the System Administrator page. **Preview data** shows exactly what would be sent. Evidence links and notes are never included, except the note on the failed quest you ask it to analyse.
 
-Choose one provider (server-side variables, never prefixed `VITE_`):
+Choose the provider in **Settings → AI provider**. The choice syncs to all your devices.
 
-**Claude API**
+**Your own machine (recommended: free and private)**
+
+The browser talks directly to Ollama on your machine over [Tailscale](https://tailscale.com), a private network that only your own devices can join. Requests never pass through Vercel or the public internet. This works on any of your devices signed in to Tailscale, including your phone, while the machine is on.
+
+1. On the GPU machine, install Ollama and download a model, for example `ollama pull gemma4:26b-a4b-it-qat` (16 GB; on a 16 GB GPU it runs mostly on the GPU with a little spill to system RAM). For a faster, lighter option use `qwen3.5:9b` (6.6 GB). Avoid `gpt-oss` here: it is known to break strict JSON output in Ollama.
+2. Set these environment variables on that machine, then restart Ollama:
+   - `OLLAMA_ORIGINS=http://localhost:5173,https://<your-app>.vercel.app` (the addresses the app runs on)
+   - `OLLAMA_HOST=0.0.0.0:11434`
+3. Install Tailscale on that machine and on every device you use, all signed in to the same account. In the Tailscale admin console, turn on **MagicDNS** and **HTTPS Certificates**.
+4. On the GPU machine run `tailscale serve --bg 11434`. It prints an `https://<machine>.<tailnet>.ts.net` address.
+5. In SYSTEM **Settings → AI provider**, choose "My own machine", paste that address and the model name, press **Test connection**, then **Save**.
+
+**Claude API (server)**
 ```
-SYSTEM_AI_PROVIDER=anthropic
 ANTHROPIC_API_KEY=sk-ant-...
 ANTHROPIC_MODEL=claude-opus-5-5
 ```
-This uses structured outputs validated against a zod schema, with server-side refusal fallbacks enabled (`fallbacks: "default"`). A Claude Pro subscription does not include API credit; the API is billed separately.
+Set these on the server (`.env.local` or Vercel), then choose "Server" in Settings. This uses structured outputs validated against a zod schema, with server-side refusal fallbacks enabled. A Claude Pro subscription does not include API credit.
 
-**Your own machine (any PC with a capable GPU, running Ollama)**
-```
-SYSTEM_AI_PROVIDER=local
-LOCAL_AI_BASE_URL=http://<machine-ip>:11434
-LOCAL_AI_MODEL=qwen3:32b
-```
-On that machine: install Ollama, run `ollama pull <model>`, and start it with `OLLAMA_HOST=0.0.0.0` so other machines on your network can reach it. The output is still validated against the same schema. Your data stays on your own hardware.
-
-A deployed Vercel function cannot reach a machine on your home network unless you expose it, for example over Tailscale. The local provider is therefore easiest with `npm run dev` on the same network.
+Both providers return output that is checked against the same schema; invalid answers are discarded.
 
 ## Personal onboarding defaults
 

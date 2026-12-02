@@ -7,11 +7,10 @@ import { CAMPAIGNS } from '../domain/campaigns'
 import { buildSnapshot } from '../domain/snapshot'
 import type { Quest, QuestDraft } from '../domain/types'
 import type { Brief, Debrief, Proposal } from '../../server/schema'
+import { aiConfig, aiStatus, runAi, type AiStatus } from '../ai/client'
 import { Dialog } from '../ui/Dialog'
 import { Button, Chip, Empty, PageTitle, Panel, Stat, SysLabel, cx } from '../ui/kit'
 import { Notices } from './Dashboard'
-
-type Status = { provider: 'anthropic' | 'local' | 'none'; model: string | null } | null
 
 function ProposalList({ proposals, onDone }: { proposals: Proposal[]; onDone: () => void }) {
   const { state, act, busy, pushSpectacle } = useLoaded()
@@ -46,7 +45,8 @@ function ProposalList({ proposals, onDone }: { proposals: Proposal[]; onDone: ()
 
 export function Admin() {
   const { state, backend, act, busy } = useLoaded()
-  const [status, setStatus] = useState<Status>(null)
+  const cfg = useMemo(() => aiConfig(state.profile), [state.profile])
+  const [status, setStatus] = useState<AiStatus | null>(null)
   const [preview, setPreview] = useState<{ title: string; data: unknown } | null>(null)
   const [brief, setBrief] = useState<Brief | null>(null)
   const [debrief, setDebrief] = useState<{ quest: Quest; result: Debrief } | null>(null)
@@ -56,28 +56,31 @@ export function Admin() {
   const failed = state.quests.filter((q) => q.status === 'failed').slice(0, 5)
 
   useEffect(() => {
-    fetch('/api/admin').then((r) => (r.ok ? r.json() : null)).then(setStatus).catch(() => setStatus(null))
-  }, [])
+    let live = true
+    setStatus(null)
+    aiStatus(cfg).then((s) => { if (live) setStatus(s) })
+    return () => { live = false }
+  }, [cfg])
 
-  const call = async <T,>(action: 'brief' | 'debrief', snapshot: unknown): Promise<T | null> => {
+  const ready = !!status && (status.kind === 'local' ? status.reachable && status.hasModel : status.provider !== 'none')
+  const guard = () => {
     setError(null)
-    if (!state.profile.ai_consent) { setError('Turn on AI consent first.'); return null }
-    const token = await backend.accessToken()
-    const r = await fetch('/api/admin', { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ action, snapshot }) })
-    const body = await r.json().catch(() => ({ error: `HTTP ${r.status}` }))
-    if (!r.ok) { setError(body.error ?? `HTTP ${r.status}`); return null }
-    return body.result as T
+    if (!state.profile.ai_consent) { setError('Turn on AI consent first.'); return false }
+    return true
   }
-
   const runBrief = async () => {
+    if (!guard()) return
     setLoading('brief')
-    try { setBrief(await call<Brief>('brief', buildSnapshot(state))) } finally { setLoading(null) }
+    try { setBrief(await runAi('brief', cfg, backend, buildSnapshot(state))) } catch (e) { setError(e instanceof Error ? e.message : String(e)) } finally { setLoading(null) }
   }
   const runDebrief = async (q: Quest) => {
+    if (!guard()) return
     setLoading(q.id)
-    try { const r = await call<Debrief>('debrief', buildSnapshot(state, q)); if (r) setDebrief({ quest: q, result: r }) } finally { setLoading(null) }
+    try { setDebrief({ quest: q, result: await runAi('debrief', cfg, backend, buildSnapshot(state, q)) }) } catch (e) { setError(e instanceof Error ? e.message : String(e)) } finally { setLoading(null) }
   }
-  const providerLabel = status?.provider === 'anthropic' ? `Claude (${status.model})` : status?.provider === 'local' ? `Local model (${status.model})` : 'Not configured'
+  const providerLabel = !status ? 'Checking…'
+    : status.kind === 'local' ? `Your machine · ${status.model}${status.reachable ? (status.hasModel ? '' : ' · model missing') : ' · offline'}`
+    : status.provider === 'anthropic' ? `Claude (${status.model})` : status.provider === 'local' ? `Server model (${status.model})` : 'Not configured'
 
   return (
     <div className="space-y-5">
@@ -107,22 +110,24 @@ export function Admin() {
         </div>
 
         <div className="space-y-5">
-          <Panel label={<span className="inline-flex items-center gap-2"><Cpu size={12} />AI administrator</span>} right={<Chip tone={status?.provider && status.provider !== 'none' ? 'jade' : 'plain'}>{providerLabel}</Chip>}>
+          <Panel label={<span className="inline-flex items-center gap-2"><Cpu size={12} />AI administrator</span>} right={<Chip tone={ready ? 'jade' : status?.kind === 'local' ? 'ember' : 'plain'}>{providerLabel}</Chip>}>
             <div className="space-y-4 p-4">
               <div className="flex items-start gap-3 rounded-[3px] border border-white/[0.07] p-3">
                 <ShieldCheck size={16} className={state.profile.ai_consent ? 'mt-0.5 text-jade' : 'mt-0.5 text-smoke'} />
                 <div className="min-w-0 flex-1 text-[12.5px] text-silver">
                   {state.profile.ai_consent
-                    ? <>Consent given {state.profile.ai_consent_at ? new Date(state.profile.ai_consent_at).toLocaleDateString() : ''}. Only the summary snapshot you can preview below is sent, never evidence links or notes{status?.provider === 'local' ? ', and it stays on your own hardware' : ''}.</>
+                    ? <>Consent given {state.profile.ai_consent_at ? new Date(state.profile.ai_consent_at).toLocaleDateString() : ''}. Only the summary snapshot you can preview below is sent, never evidence links or notes{cfg.provider === 'local' ? '. It goes only to your own machine over your private network' : ''}.</>
                     : <>Off. Nothing is sent to any AI provider until you turn this on.</>}
                 </div>
                 <Button tone={state.profile.ai_consent ? 'quiet' : 'primary'} disabled={busy} onClick={() => act('set_ai_consent', { p_consent: !state.profile.ai_consent }).catch(() => undefined)}>{state.profile.ai_consent ? 'Revoke' : 'Consent'}</Button>
               </div>
               <div className="flex flex-wrap gap-2">
-                <Button tone="primary" disabled={!state.profile.ai_consent || !status || status.provider === 'none' || loading !== null} onClick={runBrief}>{loading === 'brief' ? 'Analysing…' : 'Request briefing'}</Button>
+                <Button tone="primary" disabled={!state.profile.ai_consent || !ready || loading !== null} onClick={runBrief}>{loading === 'brief' ? 'Analysing…' : 'Request briefing'}</Button>
                 <Button tone="quiet" onClick={() => setPreview({ title: 'Data that would be sent', data: buildSnapshot(state) })}><Eye size={13} />Preview data</Button>
               </div>
-              {(!status || status.provider === 'none') && <p className="text-[12px] text-smoke">No AI provider is configured on the server. Set <code className="text-silver">ANTHROPIC_API_KEY</code>, or <code className="text-silver">LOCAL_AI_BASE_URL</code> and <code className="text-silver">LOCAL_AI_MODEL</code> for a model on your own machine. See the README.</p>}
+              {status?.kind === 'local' && status.error && <p className="text-[12px] text-ember">{status.error}</p>}
+              {status?.kind === 'server' && status.provider === 'none' && <p className="text-[12px] text-smoke">No AI provider is set up. Choose your own machine in Settings, or set <code className="text-silver">ANTHROPIC_API_KEY</code> on the server. See the README.</p>}
+              {loading === 'brief' && cfg.provider === 'local' && <p className="text-[12px] text-smoke">Local models can take a minute or two.</p>}
               {error && <p className="text-[12.5px] text-ember">{error}</p>}
             </div>
             {brief && (
@@ -152,7 +157,7 @@ export function Admin() {
                 {failed.map((q) => (
                   <li key={q.id} className="flex items-center gap-3 px-4 py-3">
                     <div className="min-w-0 flex-1"><div className="truncate text-[13.5px] text-ink">{q.title}</div><div className="truncate text-[12px] text-smoke">{q.debrief?.note || 'No note given'}</div></div>
-                    <Button tone="quiet" disabled={!state.profile.ai_consent || !status || status.provider === 'none' || loading !== null} onClick={() => runDebrief(q)}>{loading === q.id ? '…' : 'Analyse'}</Button>
+                    <Button tone="quiet" disabled={!state.profile.ai_consent || !ready || loading !== null} onClick={() => runDebrief(q)}>{loading === q.id ? '…' : 'Analyse'}</Button>
                   </li>
                 ))}
               </ul>

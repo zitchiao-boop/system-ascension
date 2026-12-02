@@ -158,6 +158,7 @@ export interface PlayerContext {
   aspirations?: string
   constraints?: string
   dailyFixed?: string
+  ai?: { provider: 'server' | 'local'; url?: string; model?: string }
 }
 
 export interface WamBaseline {

@@ -1,10 +1,11 @@
 import { Download, LogOut } from 'lucide-react'
 import { useState } from 'react'
+import { aiConfig, aiStatus, DEFAULT_LOCAL_MODEL } from '../ai/client'
 import { supabase, wipeLocal } from '../data/connect'
 import { download, toCsv } from '../data/export'
 import { useLoaded } from '../data/store'
 import { rulesSchema, type PlayerContext } from '../domain/types'
-import { Button, Field, Input, PageTitle, Panel, Textarea } from '../ui/kit'
+import { Button, Field, Input, PageTitle, Panel, Select, Textarea } from '../ui/kit'
 
 export function Settings() {
   const { state, backend, act, busy, toast } = useLoaded()
@@ -15,9 +16,24 @@ export function Settings() {
   const [rules, setRules] = useState(JSON.stringify(p.rules, null, 2))
   const [rulesErr, setRulesErr] = useState<string | null>(null)
   const set = <K extends keyof PlayerContext>(k: K, v: PlayerContext[K]) => setCtx((c) => ({ ...c, [k]: v }))
+  const initialAi = aiConfig(p)
+  const [aiProvider, setAiProvider] = useState(initialAi.provider)
+  const [aiUrl, setAiUrl] = useState(initialAi.url)
+  const [aiModel, setAiModel] = useState(initialAi.model)
+  const [aiTest, setAiTest] = useState<string | null>(null)
+  const saveAi = async () => {
+    try { await act('update_profile', { p: { context: { ...state.profile.context, ai: { provider: aiProvider, url: aiUrl.trim().replace(/\/+$/, ''), model: aiModel.trim() || DEFAULT_LOCAL_MODEL } } } }); toast('AI provider saved. It applies on all your devices.') } catch { return }
+  }
+  const testAi = async () => {
+    setAiTest('Testing…')
+    const s = await aiStatus({ provider: aiProvider, url: aiUrl.trim().replace(/\/+$/, ''), model: aiModel.trim() || DEFAULT_LOCAL_MODEL })
+    if (!s) setAiTest('No response.')
+    else if (s.kind === 'local') setAiTest(s.reachable && s.hasModel ? `Connected. ${s.model} is ready.` : s.error ?? 'Not ready.')
+    else setAiTest(s.provider === 'none' ? 'No AI key is set on the server.' : `Server provider: ${s.provider} (${s.model}).`)
+  }
 
   const saveProfile = async () => {
-    try { await act('update_profile', { p: { displayName: name, timezone: tz, context: ctx } }); toast('Profile saved.') } catch { return }
+    try { await act('update_profile', { p: { displayName: name, timezone: tz, context: { ...ctx, ai: state.profile.context.ai } } }); toast('Profile saved.') } catch { return }
   }
   const saveRules = async () => {
     let parsed: unknown
@@ -79,6 +95,26 @@ export function Settings() {
             </div>
           </Panel>
         </div>
+
+        <Panel label="AI provider" className="lg:col-span-2">
+          <div className="grid gap-4 p-4 sm:grid-cols-[200px_1fr_200px]">
+            <Field label="Provider"><Select value={aiProvider} onChange={(e) => setAiProvider(e.target.value as 'server' | 'local')}>
+              <option value="local">My own machine (Ollama)</option>
+              <option value="server">Server (Claude API key)</option>
+            </Select></Field>
+            {aiProvider === 'local' ? (
+              <>
+                <Field label="Machine address" hint="Your Tailscale HTTPS address, e.g. https://legion.your-tailnet.ts.net"><Input value={aiUrl} onChange={(e) => setAiUrl(e.target.value)} placeholder="https://legion.example.ts.net" /></Field>
+                <Field label="Model"><Input value={aiModel} onChange={(e) => setAiModel(e.target.value)} /></Field>
+              </>
+            ) : <p className="self-end text-[12.5px] text-smoke sm:col-span-2">Uses ANTHROPIC_API_KEY set on the server (Vercel or .env.local).</p>}
+            <div className="flex flex-wrap items-center justify-end gap-3 sm:col-span-3">
+              {aiTest && <span className="text-[12.5px] text-silver">{aiTest}</span>}
+              <Button onClick={testAi}>Test connection</Button>
+              <Button tone="primary" disabled={busy} onClick={saveAi}>Save</Button>
+            </div>
+          </div>
+        </Panel>
 
         <Panel label="Rules engine (advanced)" className="lg:col-span-2">
           <div className="space-y-3 p-4">
