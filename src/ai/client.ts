@@ -58,6 +58,7 @@ async function runLocal<T extends z.ZodType>(cfg: AiConfig, schema: T, user: str
         model: cfg.model,
         stream: false,
         format: z.toJSONSchema(schema),
+        think: false,
         keep_alive: '30m',
         options: { temperature: 0.3, num_ctx: LOCAL_CONTEXT_TOKENS },
         messages: [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: `${user}\n\nRespond only with JSON matching this schema:\n${JSON.stringify(z.toJSONSchema(schema))}` }],
@@ -68,7 +69,8 @@ async function runLocal<T extends z.ZodType>(cfg: AiConfig, schema: T, user: str
     throw new Error('Could not reach your machine. Check it is on, Ollama is running, and this device is on Tailscale.')
   }
   if (!r.ok) throw new Error(`Your machine answered with HTTP ${r.status}.`)
-  const body = (await r.json()) as { message?: { content?: string } }
+  const body = (await r.json()) as { message?: { content?: string }; done_reason?: string }
+  if (body.done_reason === 'length') throw new Error('The model ran out of room before finishing its answer. Try again.')
   let parsed: unknown
   try { parsed = JSON.parse(body.message?.content ?? '') } catch { throw new Error('The model did not return valid JSON. Try again.') }
   const out = schema.safeParse(parsed)

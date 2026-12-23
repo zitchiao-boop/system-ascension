@@ -90,6 +90,7 @@ async function runLocal<T extends z.ZodType>(env: AdminEnv, schema: T, user: str
         model: env.localModel,
         stream: false,
         format: jsonSchema,
+        think: false,
         keep_alive: '30m',
         options: { temperature: 0.3, num_ctx: 16384 },
         messages: [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: `${user}\n\nRespond only with JSON matching this schema:\n${JSON.stringify(jsonSchema)}` }],
@@ -100,7 +101,8 @@ async function runLocal<T extends z.ZodType>(env: AdminEnv, schema: T, user: str
     throw new AdminError(502, `Could not reach the local model at ${env.localBaseUrl}. Is Ollama running and reachable on the network?`)
   }
   if (!res.ok) throw new AdminError(502, `Local model returned HTTP ${res.status}.`)
-  const body = (await res.json()) as { message?: { content?: string } }
+  const body = (await res.json()) as { message?: { content?: string }; done_reason?: string }
+  if (body.done_reason === 'length') throw new AdminError(502, 'Local model ran out of room before finishing its answer.')
   let parsed: unknown
   try { parsed = JSON.parse(body.message?.content ?? '') } catch { throw new AdminError(502, 'Local model did not return valid JSON.') }
   const out = schema.safeParse(parsed)
