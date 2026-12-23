@@ -11,3 +11,4 @@ CLAUDE.md
 AGENTS.md
 e2e/shots
 src/profile/local.ts
+.env*
