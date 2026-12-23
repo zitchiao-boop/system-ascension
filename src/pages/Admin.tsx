@@ -12,6 +12,23 @@ import { Dialog } from '../ui/Dialog'
 import { Button, Chip, Empty, PageTitle, Panel, Stat, SysLabel, cx } from '../ui/kit'
 import { Notices } from './Dashboard'
 
+type SavedBrief = { at: string; brief: Brief }
+const BRIEF_KEY = 'system.lastBrief'
+let pendingBrief: Promise<SavedBrief> | null = null
+
+function loadBrief(): SavedBrief | null {
+  try {
+    const v = localStorage.getItem(BRIEF_KEY)
+    return v ? (JSON.parse(v) as SavedBrief) : null
+  } catch {
+    return null
+  }
+}
+
+function saveBrief(s: SavedBrief) {
+  try { localStorage.setItem(BRIEF_KEY, JSON.stringify(s)) } catch { return }
+}
+
 function ProposalList({ proposals, onDone }: { proposals: Proposal[]; onDone: () => void }) {
   const { state, act, busy, pushSpectacle } = useLoaded()
   const [picked, setPicked] = useState<Set<number>>(() => new Set(proposals.map((_, i) => i)))
@@ -48,7 +65,8 @@ export function Admin() {
   const cfg = useMemo(() => aiConfig(state.profile), [state.profile])
   const [status, setStatus] = useState<AiStatus | null>(null)
   const [preview, setPreview] = useState<{ title: string; data: unknown } | null>(null)
-  const [brief, setBrief] = useState<Brief | null>(null)
+  const [saved, setSaved] = useState<SavedBrief | null>(loadBrief)
+  const brief = saved?.brief ?? null
   const [debrief, setDebrief] = useState<{ quest: Quest; result: Debrief } | null>(null)
   const [loading, setLoading] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -68,10 +86,27 @@ export function Admin() {
     if (!state.profile.ai_consent) { setError('Turn on AI consent first.'); return false }
     return true
   }
-  const runBrief = async () => {
-    if (!guard()) return
+  const follow = async (p: Promise<SavedBrief>) => {
     setLoading('brief')
-    try { setBrief(await runAi('brief', cfg, backend, buildSnapshot(state))) } catch (e) { setError(e instanceof Error ? e.message : String(e)) } finally { setLoading(null) }
+    try { setSaved(await p) } catch (e) { setError(e instanceof Error ? e.message : String(e)) } finally { setLoading(null) }
+  }
+  useEffect(() => { if (pendingBrief) follow(pendingBrief) }, [])
+  const runBrief = () => {
+    if (!guard()) return
+    const p = runAi('brief', cfg, backend, buildSnapshot(state)).then((b) => {
+      const s = { at: new Date().toISOString(), brief: b }
+      saveBrief(s)
+      return s
+    })
+    pendingBrief = p
+    p.finally(() => { if (pendingBrief === p) pendingBrief = null }).catch(() => undefined)
+    follow(p)
+  }
+  const clearProposals = () => {
+    if (!saved) return
+    const s = { ...saved, brief: { ...saved.brief, proposals: [] } }
+    saveBrief(s)
+    setSaved(s)
   }
   const runDebrief = async (q: Quest) => {
     if (!guard()) return
@@ -130,8 +165,9 @@ export function Admin() {
               {loading === 'brief' && cfg.provider === 'local' && <p className="text-[12px] text-smoke">Local models can take a minute or two.</p>}
               {error && <p className="text-[12.5px] text-ember">{error}</p>}
             </div>
-            {brief && (
+            {brief && saved && (
               <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-4 border-t border-white/[0.06] p-4">
+                <div className="sys-label text-[9.5px]">Briefing generated {new Date(saved.at).toLocaleString()}</div>
                 <div>
                   <div className="font-mono text-[10.5px] tracking-[0.16em] text-ember">[BOTTLENECK]</div>
                   <p className="mt-1 text-[14px] text-ink">{brief.bottleneck}</p>
@@ -146,7 +182,7 @@ export function Admin() {
                     <ul className="mt-1 list-disc pl-4">{brief.unverified.map((u) => <li key={u}>{u}</li>)}</ul>
                   </div>
                 )}
-                <div><SysLabel>Proposed missions (you decide)</SysLabel><div className="mt-2"><ProposalList proposals={brief.proposals} onDone={() => setBrief({ ...brief, proposals: [] })} /></div></div>
+                <div><SysLabel>Proposed missions (you decide)</SysLabel><div className="mt-2"><ProposalList proposals={brief.proposals} onDone={clearProposals} /></div></div>
               </motion.div>
             )}
           </Panel>

@@ -110,6 +110,8 @@ await dismiss()
 await shot('11-admin-local-ai')
 await page.goto(BASE + '/missions')
 check('AI proposal became an offered quest', await page.getByText('Mock past paper under time').waitFor({ timeout: 15000 }).then(() => true, () => false))
+await page.goto(BASE + '/admin')
+check('briefing survives leaving the page', await page.getByText(/Briefing generated/).waitFor({ timeout: 8000 }).then(() => true, () => false))
 mock.close()
 
 const overflow = async () => page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
