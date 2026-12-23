@@ -19,6 +19,8 @@ export function buildSnapshot(state: SystemState, failed?: Quest) {
   const recent = state.quests.filter((q) => q.quest_date >= new Date(Date.parse(state.today) - 14 * 86400000).toISOString().slice(0, 10))
   return {
     today: state.today,
+    weekday: new Date(`${state.today}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' }),
+    dossier: state.profile.dossier?.trim() || null,
     player: {
       rank: state.profile.rank,
       globalLevel: levelFor(state.totalXp, rules.globalCurve.base, rules.globalCurve.exp),

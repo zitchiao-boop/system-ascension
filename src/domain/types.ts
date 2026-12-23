@@ -139,6 +139,7 @@ export interface Profile {
   title: string | null
   context: PlayerContext
   wam_baseline: WamBaseline | null
+  dossier?: string
   reward_budget_myr: number
   ai_consent: boolean
   ai_consent_at: string | null
