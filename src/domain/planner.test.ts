@@ -2,7 +2,8 @@ import { PGlite } from '@electric-sql/pglite'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { migrate, signIn } from '../db/local'
 import { analyse } from './analysis'
-import { planDay } from './planner'
+import { dayCapacity } from './planner'
+import { buildSnapshot } from './snapshot'
 import type { SystemState } from './types'
 
 let db: PGlite
@@ -22,54 +23,43 @@ beforeEach(async () => {
   await rpc('complete_onboarding', [JSON.stringify({ displayName: 'P', baselines: {} })])
 })
 
-describe('daily planner', () => {
-  it('refuses to plan without a check-in', async () => {
-    const p = planDay(await state())
-    expect(p.proposals).toHaveLength(0)
-    expect(p.notes[0]).toMatch(/Check in/)
+describe('day capacity', () => {
+  it('is zero until the player checks in', async () => {
+    const c = dayCapacity(await state())
+    expect(c.checkedIn).toBe(false)
+    expect(c.capacity).toBe(0)
   })
 
-  it('fits optional missions inside capacity and keeps mandatory ones', async () => {
+  it('scales free minutes by the energy factor', async () => {
     await rpc('save_checkin', ['2026-12-01', 60, 3, 7, ''])
-    const p = planDay(await state())
-    expect(p.capacity).toBe(51)
-    const optional = p.proposals.filter((q) => !q.mandatory).reduce((s, q) => s + q.estMinutes, 0)
-    const mandatory = p.proposals.filter((q) => q.mandatory).reduce((s, q) => s + q.estMinutes, 0)
-    expect(optional + mandatory).toBeLessThanOrEqual(p.capacity + mandatory)
-    expect(p.proposals.some((q) => q.repeatKey === 'dis:shutdown')).toBe(true)
+    const c = dayCapacity(await state())
+    expect(c.checkedIn).toBe(true)
+    expect(c.capacity).toBe(51)
+    expect(c.remaining).toBe(51)
   })
 
-  it('never exceeds the daily quest limit', async () => {
-    await rpc('save_checkin', ['2026-12-01', 900, 5, 8, ''])
-    const p = planDay(await state())
-    expect(p.proposals.length).toBeLessThanOrEqual(6)
+  it('subtracts accepted work and counts used mission slots', async () => {
+    await rpc('save_checkin', ['2026-12-01', 120, 5, 8, ''])
+    const ids = await rpc<string[]>('create_quests', [JSON.stringify([{ category: 'daily', title: 'Q', attr: 'INT', difficulty: 'C', estMinutes: 40, source: 'ai' }])])
+    await rpc('update_quest', [ids[0], JSON.stringify({ action: 'accept' })])
+    const s = await state()
+    const c = dayCapacity(s)
+    expect(c.committed).toBe(40)
+    expect(c.remaining).toBe(c.capacity - 40)
+    expect(c.slotsLeft).toBe(s.profile.rules.maxDailyQuests - 1)
   })
 
-  it('reduces intensity on low energy', async () => {
-    await rpc('save_checkin', ['2026-12-01', 300, 1, 4, ''])
-    const p = planDay(await state())
-    expect(p.proposals.some((q) => q.repeatKey === 'vit:recovery')).toBe(true)
-    expect(p.proposals.some((q) => q.repeatKey === 'vit:training')).toBe(false)
+  it('sends capacity, slots and weekday to the AI snapshot', async () => {
+    await rpc('save_checkin', ['2026-12-01', 60, 3, 7, ''])
+    const snap = buildSnapshot(await state())
+    expect(snap.remainingCapacityMinutes).toBe(51)
+    expect(snap.missionSlotsLeft).toBe(6)
+    expect(snap.weekday).toBe('Tuesday')
   })
 
-  it('turns a near assessment into an urgent mandatory mission and a notice', async () => {
+  it('still raises an emergency notice for a near assessment', async () => {
     const u = await rpc<string>('upsert_unit', [JSON.stringify({ code: 'FIT3155', status: 'enrolled' })])
     await rpc('upsert_assessment', [JSON.stringify({ unitId: u, name: 'Final exam', weight: 60, due: '2026-12-03' })])
-    await rpc('save_checkin', ['2026-12-01', 240, 4, 7, ''])
-    const s = await state()
-    const p = planDay(s)
-    const prep = p.proposals.find((q) => q.title.includes('Final exam'))!
-    expect(prep.mandatory).toBe(true)
-    expect(prep.category).toBe('emergency')
-    expect(analyse(s).some((n) => n.kind === 'EMERGENCY')).toBe(true)
-  })
-
-  it('does not re-propose missions already created today', async () => {
-    await rpc('save_checkin', ['2026-12-01', 240, 4, 7, ''])
-    const first = planDay(await state())
-    await rpc('create_quests', [JSON.stringify(first.proposals)])
-    const second = planDay(await state())
-    const keys = new Set(first.proposals.map((q) => q.repeatKey))
-    expect(second.proposals.filter((q) => keys.has(q.repeatKey))).toHaveLength(0)
+    expect(analyse(await state()).some((n) => n.kind === 'EMERGENCY')).toBe(true)
   })
 })

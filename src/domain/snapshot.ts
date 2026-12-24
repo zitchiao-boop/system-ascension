@@ -1,5 +1,5 @@
 import { analyse, attributeLevels } from './analysis'
-import { planDay } from './planner'
+import { dayCapacity } from './planner'
 import type { Quest, SystemState } from './types'
 import { unitStanding, wamForecast } from './wam'
 import { levelFor } from './xp'
@@ -14,7 +14,7 @@ function slimQuest(q: Quest) {
 export function buildSnapshot(state: SystemState, failed?: Quest) {
   const rules = state.profile.rules
   const checkin = state.checkins.find((c) => c.day === state.today)
-  const plan = planDay(state)
+  const day = dayCapacity(state)
   const target = state.profile.context.targetWam ?? 70
   const recent = state.quests.filter((q) => q.quest_date >= new Date(Date.parse(state.today) - 14 * 86400000).toISOString().slice(0, 10))
   return {
@@ -29,7 +29,8 @@ export function buildSnapshot(state: SystemState, failed?: Quest) {
       context: { ...state.profile.context, ai: undefined },
     },
     checkin: checkin ? { freeMinutes: checkin.minutes, energy: checkin.energy, sleepHours: checkin.sleep_hours } : null,
-    remainingCapacityMinutes: Math.max(0, plan.capacity - plan.committed),
+    remainingCapacityMinutes: day.remaining,
+    missionSlotsLeft: day.slotsLeft,
     academics: {
       wam: wamForecast(state.profile.wam_baseline, state.units, state.assessments, target),
       targetWam: target,
