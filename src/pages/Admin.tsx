@@ -1,117 +1,39 @@
 import { motion } from 'motion/react'
 import { Cpu, Eye, ShieldCheck } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useLoaded } from '../data/store'
 import { weekReport } from '../domain/analysis'
 import { CAMPAIGNS } from '../domain/campaigns'
 import { buildSnapshot } from '../domain/snapshot'
-import type { Quest, QuestDraft } from '../domain/types'
-import type { Brief, Debrief, Proposal } from '../../server/schema'
-import { aiConfig, aiStatus, runAi, type AiStatus } from '../ai/client'
+import type { Quest } from '../domain/types'
+import type { Debrief } from '../../server/schema'
+import { runAi } from '../ai/client'
+import { useBriefing } from '../ai/briefing'
 import { Dialog } from '../ui/Dialog'
-import { Button, Chip, Empty, PageTitle, Panel, Stat, SysLabel, cx } from '../ui/kit'
+import { Button, Chip, Empty, PageTitle, Panel, Stat, SysLabel } from '../ui/kit'
+import { ProposalList } from '../ui/Proposals'
 import { Notices } from './Dashboard'
-
-type SavedBrief = { at: string; brief: Brief }
-const BRIEF_KEY = 'system.lastBrief'
-let pendingBrief: Promise<SavedBrief> | null = null
-
-function loadBrief(): SavedBrief | null {
-  try {
-    const v = localStorage.getItem(BRIEF_KEY)
-    return v ? (JSON.parse(v) as SavedBrief) : null
-  } catch {
-    return null
-  }
-}
-
-function saveBrief(s: SavedBrief) {
-  try { localStorage.setItem(BRIEF_KEY, JSON.stringify(s)) } catch { return }
-}
-
-function ProposalList({ proposals, onDone }: { proposals: Proposal[]; onDone: () => void }) {
-  const { state, act, busy, pushSpectacle } = useLoaded()
-  const [picked, setPicked] = useState<Set<number>>(() => new Set(proposals.map((_, i) => i)))
-  const accept = async () => {
-    const drafts: QuestDraft[] = proposals.filter((_, i) => picked.has(i)).map((p) => ({ ...p, source: 'ai', questDate: state.today }))
-    if (!drafts.length) return
-    try {
-      const ids = await act<string[]>('create_quests', { p_quests: drafts })
-      if (ids?.length) pushSpectacle({ kind: 'acquired', count: ids.length })
-      onDone()
-    } catch { return }
-  }
-  if (!proposals.length) return <p className="text-[13px] text-smoke">No missions proposed.</p>
-  return (
-    <div className="space-y-2">
-      {proposals.map((p, i) => (
-        <label key={i} className={cx('flex cursor-pointer gap-3 rounded-[3px] border p-3', picked.has(i) ? 'border-ice/40 bg-ice-soft' : 'border-white/[0.07]')}>
-          <input type="checkbox" className="mt-1 accent-[var(--color-ice)]" checked={picked.has(i)} onChange={() => setPicked((s) => { const n = new Set(s); if (n.has(i)) n.delete(i); else n.add(i); return n })} />
-          <div className="min-w-0">
-            <div className="text-[14px] text-ink">{p.title}</div>
-            <div className="font-mono text-[11px] text-smoke">{p.attr} · {p.difficulty} · {p.estMinutes} min · evidence {p.evidenceRequired}{p.mandatory ? ' · mandatory' : ''}</div>
-            <p className="mt-1 text-[12.5px] text-silver">{p.objective}</p>
-            <p className="mt-1 text-[12px] text-smoke">Why: {p.reason}</p>
-          </div>
-        </label>
-      ))}
-      <div className="flex justify-end pt-1"><Button tone="primary" disabled={busy || picked.size === 0} onClick={accept}>Add {picked.size} as offered quests</Button></div>
-    </div>
-  )
-}
 
 export function Admin() {
   const { state, backend, act, busy } = useLoaded()
-  const cfg = useMemo(() => aiConfig(state.profile), [state.profile])
-  const [status, setStatus] = useState<AiStatus | null>(null)
-  const [preview, setPreview] = useState<{ title: string; data: unknown } | null>(null)
-  const [saved, setSaved] = useState<SavedBrief | null>(loadBrief)
+  const b = useBriefing()
+  const { cfg, status, ready, saved, clearProposals } = b
   const brief = saved?.brief ?? null
+  const [preview, setPreview] = useState<{ title: string; data: unknown } | null>(null)
   const [debrief, setDebrief] = useState<{ quest: Quest; result: Debrief } | null>(null)
-  const [loading, setLoading] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [debriefing, setDebriefing] = useState<string | null>(null)
+  const [debriefError, setDebriefError] = useState<string | null>(null)
+  const loading = b.loading ? 'brief' : debriefing
+  const error = debriefError ?? b.error
   const report = useMemo(() => weekReport(state), [state])
   const failed = state.quests.filter((q) => q.status === 'failed').slice(0, 5)
 
-  useEffect(() => {
-    let live = true
-    setStatus(null)
-    aiStatus(cfg).then((s) => { if (live) setStatus(s) })
-    return () => { live = false }
-  }, [cfg])
-
-  const ready = !!status && (status.kind === 'local' ? status.reachable && status.hasModel : status.provider !== 'none')
-  const guard = () => {
-    setError(null)
-    if (!state.profile.ai_consent) { setError('Turn on AI consent first.'); return false }
-    return true
-  }
-  const follow = async (p: Promise<SavedBrief>) => {
-    setLoading('brief')
-    try { setSaved(await p) } catch (e) { setError(e instanceof Error ? e.message : String(e)) } finally { setLoading(null) }
-  }
-  useEffect(() => { if (pendingBrief) follow(pendingBrief) }, [])
-  const runBrief = () => {
-    if (!guard()) return
-    const p = runAi('brief', cfg, backend, buildSnapshot(state)).then((b) => {
-      const s = { at: new Date().toISOString(), brief: b }
-      saveBrief(s)
-      return s
-    })
-    pendingBrief = p
-    p.finally(() => { if (pendingBrief === p) pendingBrief = null }).catch(() => undefined)
-    follow(p)
-  }
-  const clearProposals = () => {
-    if (!saved) return
-    const s = { ...saved, brief: { ...saved.brief, proposals: [] } }
-    saveBrief(s)
-    setSaved(s)
-  }
+  const runBrief = () => { setDebriefError(null); b.run() }
   const runDebrief = async (q: Quest) => {
-    if (!guard()) return
-    setLoading(q.id)
-    try { setDebrief({ quest: q, result: await runAi('debrief', cfg, backend, buildSnapshot(state, q)) }) } catch (e) { setError(e instanceof Error ? e.message : String(e)) } finally { setLoading(null) }
+    setDebriefError(null)
+    if (!state.profile.ai_consent) { setDebriefError('Turn on AI consent first.'); return }
+    setDebriefing(q.id)
+    try { setDebrief({ quest: q, result: await runAi('debrief', cfg, backend, buildSnapshot(state, q)) }) } catch (e) { setDebriefError(e instanceof Error ? e.message : String(e)) } finally { setDebriefing(null) }
   }
   const providerLabel = !status ? 'Checking…'
     : status.kind === 'local' ? `Your machine · ${status.model}${status.reachable ? (status.hasModel ? '' : ' · model missing') : ' · offline'}`
@@ -182,7 +104,7 @@ export function Admin() {
                     <ul className="mt-1 list-disc pl-4">{brief.unverified.map((u) => <li key={u}>{u}</li>)}</ul>
                   </div>
                 )}
-                <div><SysLabel>Proposed missions (you decide)</SysLabel><div className="mt-2"><ProposalList proposals={brief.proposals} onDone={clearProposals} /></div></div>
+                <div><SysLabel>Proposed missions (you decide)</SysLabel><div className="mt-2"><ProposalList key={saved.at} proposals={brief.proposals} onDone={clearProposals} /></div></div>
               </motion.div>
             )}
           </Panel>

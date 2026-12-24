@@ -2,9 +2,11 @@ import { motion } from 'motion/react'
 import { Flame, Plus, Radar, Sparkles } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
+import { useBriefing } from '../ai/briefing'
 import { useLoaded } from '../data/store'
 import { analyse, attributeLevels } from '../domain/analysis'
-import { planDay } from '../domain/planner'
+import { dayCapacity } from '../domain/planner'
+import { ProposalList } from '../ui/Proposals'
 import { ATTRS, ATTR_INFO } from '../domain/types'
 import { wamForecast } from '../domain/wam'
 import { levelProgress, previewXp } from '../domain/xp'
@@ -72,15 +74,46 @@ function Checkin({ onDone }: { onDone?: () => void }) {
   )
 }
 
+function AiMissions() {
+  const { state } = useLoaded()
+  const b = useBriefing()
+  const brief = b.todays?.brief ?? null
+  const offline = !!b.status && !b.ready
+  if (brief && brief.proposals.length > 0) {
+    return (
+      <div className="space-y-3">
+        <div className="rounded-[3px] border border-ember/25 px-3.5 py-3">
+          <div className="font-mono text-[10.5px] tracking-[0.16em] text-ember">[BOTTLENECK]</div>
+          <p className="mt-1 text-[13.5px] text-ink">{brief.bottleneck}</p>
+        </div>
+        <ProposalList key={b.todays?.at} proposals={brief.proposals} onDone={b.clearProposals} />
+      </div>
+    )
+  }
+  return (
+    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-2 rounded-[3px] border border-ice/25 bg-ice-soft px-3.5 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="text-[13px] text-ink"><Sparkles size={14} className="mr-1.5 inline text-ice" />{brief ? 'Today’s briefing is used up. Request more if you have capacity left.' : 'The System Administrator writes today’s missions from your dossier and check-in.'}</div>
+        <Button tone="primary" disabled={b.loading || !b.consent || offline} onClick={b.run}>{b.loading ? 'Analysing…' : brief ? 'Request more missions' : 'Request missions'}</Button>
+      </div>
+      {b.loading && b.cfg.provider === 'local' && <p className="text-[12px] text-smoke">Your machine is writing missions. This can take a minute or two.</p>}
+      {!b.consent && <p className="text-[12px] text-gold">AI consent is off. Turn it on in <Link to="/admin" className="text-ice">System Administrator</Link>.</p>}
+      {b.consent && offline && <p className="text-[12px] text-ember">{b.status?.kind === 'local' ? b.status.error ?? 'Your machine is not ready.' : 'No AI provider is set up.'} Check <Link to="/settings" className="text-ice">Settings</Link>. Missions cannot be issued until the AI is reachable.</p>}
+      {b.error && <p className="text-[12px] text-ember">{b.error}</p>}
+      {!(state.profile.dossier ?? '').trim() && <p className="text-[12px] text-gold">Your dossier is empty, so missions will be generic. Fill it in <Link to="/settings" className="text-ice">Settings</Link>.</p>}
+    </motion.div>
+  )
+}
+
 export function Dashboard() {
-  const { state, act, busy, pushSpectacle } = useLoaded()
   const [creating, setCreating] = useState(false)
   const [recheck, setRecheck] = useState(false)
+  const { state } = useLoaded()
   const rules = state.profile.rules
   const g = levelProgress(state.totalXp, rules.globalCurve.base, rules.globalCurve.exp)
   const levels = attributeLevels(state)
   const checkin = state.checkins.find((c) => c.day === state.today)
-  const plan = useMemo(() => planDay(state), [state])
+  const plan = useMemo(() => dayCapacity(state), [state])
   const today = state.quests.filter((q) => q.quest_date <= state.today && (q.status === 'offered' || q.status === 'accepted'))
     .sort((a, b) => Number(b.mandatory) - Number(a.mandatory) || Number(b.status === 'accepted') - Number(a.status === 'accepted'))
   const doneToday = state.quests.filter((q) => q.quest_date === state.today && ['completed', 'partial', 'failed'].includes(q.status))
@@ -89,15 +122,6 @@ export function Dashboard() {
   const wam = wamForecast(state.profile.wam_baseline, state.units, state.assessments, state.profile.context.targetWam ?? 70)
   const hour = new Date().getHours()
   const greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
-
-  const receive = async () => {
-    try {
-      const ids = await act<string[]>('create_quests', { p_quests: plan.proposals })
-      if (ids && ids.length) pushSpectacle({ kind: 'acquired', count: ids.length })
-    } catch {
-      return
-    }
-  }
 
   return (
     <div className="space-y-5">
@@ -154,14 +178,9 @@ export function Dashboard() {
               <div className="p-4 text-[13.5px] text-smoke">Check in first. The System will not issue missions without knowing your real capacity.</div>
             ) : (
               <div className="space-y-3 p-3 sm:p-4">
-                {plan.proposals.length > 0 && (
-                  <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex flex-wrap items-center justify-between gap-3 rounded-[3px] border border-ice/25 bg-ice-soft px-3.5 py-3">
-                    <div className="text-[13px] text-ink"><Sparkles size={14} className="mr-1.5 inline text-ice" />{plan.proposals.length} mission{plan.proposals.length === 1 ? '' : 's'} fit today's capacity.</div>
-                    <Button tone="primary" disabled={busy} onClick={receive}>Receive missions</Button>
-                  </motion.div>
-                )}
-                {plan.notes.map((n) => <p key={n} className="text-[12.5px] text-gold">{n}</p>)}
-                {today.length === 0 && plan.proposals.length === 0 && <p className="py-4 text-center text-[13px] text-smoke">All missions resolved. Rest is part of the programme.</p>}
+                {plan.slotsLeft > 0 ? <AiMissions /> : <p className="text-[12.5px] text-gold">Daily mission limit reached ({rules.maxDailyQuests}). Finish what you have.</p>}
+                {load > plan.capacity && <p className="text-[12.5px] text-gold">Committed work ({load} min) exceeds today’s capacity ({plan.capacity} min). Cut scope before starting.</p>}
+                {today.length === 0 && doneToday.length > 0 && <p className="py-2 text-center text-[13px] text-smoke">All accepted missions resolved. Rest is part of the programme.</p>}
                 {today.map((q) => <QuestCard key={q.id} q={q} compact />)}
                 {today.length > 0 && <div className="pt-1 text-right font-mono text-[11.5px] text-smoke">Clearing all: <span className="text-ice">~{gain} XP</span></div>}
               </div>
