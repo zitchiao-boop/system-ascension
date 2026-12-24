@@ -21,6 +21,11 @@ export function Settings() {
   const [aiUrl, setAiUrl] = useState(initialAi.url)
   const [aiModel, setAiModel] = useState(initialAi.model)
   const [aiTest, setAiTest] = useState<string | null>(null)
+  const [dossier, setDossier] = useState(p.dossier ?? '')
+  const dossierMax = 16000
+  const saveDossier = async () => {
+    try { await act('update_profile', { p: { dossier: dossier.trim() } }); toast('Dossier saved. The System reads it before every briefing.') } catch { return }
+  }
   const saveAi = async () => {
     try { await act('update_profile', { p: { context: { ...state.profile.context, ai: { provider: aiProvider, url: aiUrl.trim().replace(/\/+$/, ''), model: aiModel.trim() || DEFAULT_LOCAL_MODEL } } } }); toast('AI provider saved. It applies on all your devices.') } catch { return }
   }
@@ -95,6 +100,17 @@ export function Settings() {
             </div>
           </Panel>
         </div>
+
+        <Panel label="Dossier" className="lg:col-span-2">
+          <div className="space-y-3 p-4">
+            <p className="text-[13px] text-smoke">Everything the System should know about you: weekly schedule, deadlines, goals, health, money, and what has or has not worked. It is sent with every AI briefing and debrief, so keep it current.</p>
+            <Textarea value={dossier} onChange={(e) => setDossier(e.target.value)} maxLength={dossierMax} spellCheck className="min-h-[360px] font-mono !text-[12.5px] leading-relaxed" placeholder={'## Weekly schedule\n## Deadlines\n## Goals\n## Weaknesses and what works'} />
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              <span className={dossier.length > dossierMax * 0.9 ? 'text-[12px] text-ember' : 'text-[12px] text-smoke'}>{dossier.length.toLocaleString()} / {dossierMax.toLocaleString()}</span>
+              <Button tone="primary" disabled={busy || dossier.trim() === (p.dossier ?? '').trim()} onClick={saveDossier}>Save dossier</Button>
+            </div>
+          </div>
+        </Panel>
 
         <Panel label="AI provider" className="lg:col-span-2">
           <div className="grid gap-4 p-4 sm:grid-cols-[200px_1fr_200px]">

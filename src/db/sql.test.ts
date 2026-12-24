@@ -62,7 +62,7 @@ describe('migrations', () => {
   it('are idempotent when re-run', async () => {
     await migrate(db)
     const r = await db.query<{ n: number }>('select count(*)::int as n from public._migrations')
-    expect(r.rows[0].n).toBe(3)
+    expect(r.rows[0].n).toBe(4)
   })
 
   it('default rules satisfy both the SQL and the TypeScript validators', async () => {
@@ -281,6 +281,17 @@ describe('onboarding, ranks and trials', () => {
     const r = await rpc<{ rank: string }>('promote_rank')
     expect(r.rank).toBe('D')
     expect((await state()).profile.rank).toBe('D')
+  })
+})
+
+describe('dossier', () => {
+  it('saves, keeps other fields, and rejects oversize text', async () => {
+    await rpc('update_profile', [JSON.stringify({ dossier: '## Weekly schedule\nMon to Fri 9 h' })])
+    await rpc('update_profile', [JSON.stringify({ rewardBudgetMyr: 50 })])
+    const s = await state()
+    expect(s.profile.dossier).toBe('## Weekly schedule\nMon to Fri 9 h')
+    expect(s.profile.reward_budget_myr).toBe(50)
+    await fails('update_profile', [JSON.stringify({ dossier: 'x'.repeat(16001) })], 'check')
   })
 })
 
